@@ -3,94 +3,124 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#0f1830">
+    <meta name="theme-color" content="#172322">
     <title>Monitoring Ruang Pengasapan Ikan — Real-Time</title>
 
     <link rel="icon" href="unika.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap">
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
     <link rel="stylesheet" href="style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
 </head>
-<body>
+<body data-view="dash">
 
-<!-- ── APP BAR ── -->
-<header class="appbar">
-    <img src="unika.png" alt="UNIKA">
-    <div class="t">
+<nav class="side" aria-label="Navigasi utama">
+    <div class="brand"><img src="unika.png" alt="UNIKA"></div>
+    <a href="#dash" data-v="dash" class="on" title="Dashboard"><i class="fas fa-gauge-high"></i><span>Dashboard</span></a>
+    <a href="#mon" data-v="mon" title="Monitoring"><i class="fas fa-chart-line"></i><span>Monitoring</span></a>
+    <a href="riwayat.html" title="Riwayat"><i class="fas fa-clock-rotate-left"></i><span>Riwayat</span></a>
+    <a href="#dev" data-v="dev" title="Perangkat"><i class="fas fa-microchip"></i><span>Perangkat</span></a>
+</nav>
+
+<header class="top">
+    <div class="ttl">
         <h1>Ruang Pengasapan Ikan</h1>
         <p><span id="current-date" class="only-desktop">—</span><span class="only-desktop sep"> · </span><span id="current-time">—</span></p>
     </div>
-    <div class="pill"><span class="status-dot connecting" id="bar-dot"></span><span id="bar-text">Menghubungkan</span></div>
+    <div class="tools">
+        <select id="f-cat" aria-label="Kategori monitoring"><option value="all">Semua parameter</option><option value="Suhu">Suhu</option><option value="RH">Kelembapan</option><option value="CO">Gas CO</option></select>
+        <select id="f-st" aria-label="Filter status"><option value="all">Semua status</option><option value="normal">Normal</option><option value="warning">Warning</option><option value="critical">Critical</option></select>
+        <span class="rt"><i class="fas fa-bolt"></i> Real-time</span>
+        <div class="pill"><span class="status-dot connecting" id="bar-dot"></span><span id="bar-text">Menghubungkan</span></div>
+        <button class="ib" id="btn-notif" type="button" title="Notifikasi" aria-label="Notifikasi"><i class="fas fa-bell"></i><i class="nb" id="nbadge" hidden></i></button>
+        <button class="ib" id="btn-set" type="button" title="Pengaturan" aria-label="Pengaturan"><i class="fas fa-gear"></i></button>
+    </div>
+    <div class="pop" id="pop-n" hidden><h3>Status perlu perhatian</h3><div id="ev-list"></div></div>
+    <div class="pop" id="pop-s" hidden><h3>Pengaturan tampilan</h3>
+        <label class="fld">Mode ringkas<input type="checkbox" id="set-compact"></label>
+        <div class="fld"><span>Muat ulang halaman</span><button class="btn" type="button" id="set-reload" style="min-height:32px">Muat ulang</button></div>
+    </div>
 </header>
 
 <main>
-    <!-- ── GALAT KONFIGURASI ── -->
     <div class="notice" id="config-error" hidden>
         <i class="fas fa-gear"></i>
         <div><h3>Konfigurasi belum lengkap</h3><p id="config-error-text"></p></div>
     </div>
 
-    <!-- ═══ DASHBOARD ═══ -->
-    <section class="view on" id="v-dash">
-        <div class="session-banner state-wait" id="session-banner" aria-live="polite">
-            <i class="fas fa-circle-info" id="sb-icon"></i>
-            <div><h3 id="sb-title">Menghubungkan ke broker...</h3><p id="sb-text">Menunggu status dari perangkat</p></div>
+    <div class="session-banner state-wait" id="session-banner" aria-live="polite">
+        <i class="fas fa-circle-info" id="sb-icon"></i>
+        <div><h3 id="sb-title">Menghubungkan ke broker...</h3><p id="sb-text">Menunggu status dari perangkat</p></div>
+    </div>
+
+    <div class="cols">
+        <!-- kolom kiri: status overview + pembacaan terbaru -->
+        <div class="col col-l">
+            <section class="card">
+                <div class="ct"><i class="fas fa-table-cells-large"></i><h2>Monitoring Status Overview</h2></div>
+                <div class="ov" id="ov">
+                    <div class="tile" id="t-temp" data-k="Suhu"><i class="dot idle"></i><div><b>Suhu Ruang</b><span>—</span></div></div>
+                    <div class="tile" id="t-rh" data-k="RH"><i class="dot idle"></i><div><b>Kelembapan</b><span>—</span></div></div>
+                    <div class="tile" id="t-co" data-k="CO"><i class="dot idle"></i><div><b>Gas CO</b><span>—</span></div></div>
+                    <div class="tile" id="t-mqtt" data-k="net"><i class="dot idle"></i><div><b>Broker MQTT</b><span>—</span></div></div>
+                    <div class="tile" id="t-sess" data-k="net"><i class="dot idle"></i><div><b>Sesi pengasapan</b><span>—</span></div></div>
+                </div>
+            </section>
+
+            <section class="card">
+                <div class="ct"><i class="fas fa-clock"></i><h2>Last Check</h2><span class="sub">Pembacaan sensor terbaru</span></div>
+                <div class="lc-row" data-k="Suhu">
+                    <div>
+                        <div class="ct"><i class="fas fa-temperature-half" style="color:#e4572e"></i><h2>Suhu Ruang</h2></div>
+                        <div class="metric-value"><span id="val-temp">—</span><small>°C</small></div>
+                        <p class="chip" id="chip-temp"><i class="fas fa-circle-minus"></i> Menunggu data</p>
+                        <p class="metric-sub" id="meta-temp">Belum ada data</p>
+                    </div>
+                </div>
+                <div class="lc-row" data-k="RH">
+                    <div>
+                        <div class="ct"><i class="fas fa-droplet" style="color:#0083b0"></i><h2>Kelembapan (RH)</h2></div>
+                        <p class="chip" id="chip-rh" style="margin-top:0"><i class="fas fa-circle-minus"></i> Menunggu data</p>
+                        <p class="metric-sub" id="meta-rh">Belum ada data</p>
+                    </div>
+                    <div class="ring" id="ring-rh"><b id="val-rh">—</b><small>%RH</small></div>
+                </div>
+                <div class="lc-row" data-k="CO">
+                    <div>
+                        <div class="ct"><i class="fas fa-smog" style="color:#6b7a99"></i><h2>Gas CO</h2></div>
+                        <div class="metric-value"><span id="val-co">—</span><small id="unit-co">mV</small></div>
+                        <p class="chip" id="chip-co"><i class="fas fa-circle-minus"></i> Menunggu data</p>
+                        <p class="metric-sub" id="meta-co">Belum ada data</p>
+                    </div>
+                </div>
+            </section>
         </div>
 
-        <h2 class="sec-title">Pembacaan Sensor</h2>
-
-        <article class="card">
-            <div class="ct"><i class="fas fa-temperature-half" style="color:#e4572e"></i><h2>Suhu Ruang</h2></div>
-            <div class="metric-value"><span id="val-temp">—</span><small>°C</small></div>
-            <p class="chip" id="chip-temp"><i class="fas fa-circle-minus"></i> Menunggu data</p>
-            <p class="metric-sub" id="meta-temp">Belum ada data</p>
-        </article>
-
-        <article class="card">
-            <div class="ct"><i class="fas fa-droplet" style="color:#19b5e8"></i><h2>Kelembapan (RH)</h2></div>
-            <div class="metric-row">
-                <div>
-                    <p class="chip" id="chip-rh" style="margin-top:0"><i class="fas fa-circle-minus"></i> Menunggu data</p>
-                    <p class="metric-sub" id="meta-rh">Belum ada data</p>
+        <!-- kolom kanan: grafik real-time (tab Monitoring menampilkan kolom ini saja) -->
+        <div class="col col-r" id="v-mon">
+            <section class="card">
+                <div class="ct"><i class="fas fa-chart-line"></i><h2>Monitoring Trend</h2><span class="sub">Real-time</span></div>
+                <div class="cw" data-k="Suhu">
+                    <h3><i class="fas fa-temperature-half" style="color:#e4572e"></i> Suhu Ruang (°C)</h3>
+                    <div class="chart-box"><canvas id="chart-temp"></canvas><div class="chart-empty" id="empty-temp">Grafik muncul saat sesi berjalan</div></div>
                 </div>
-                <div class="ring" id="ring-rh"><b id="val-rh">—</b><small>%RH</small></div>
-            </div>
-        </article>
-
-        <article class="card">
-            <div class="ct"><i class="fas fa-smog" style="color:#a9b6d8"></i><h2>Gas CO</h2></div>
-            <div class="metric-value"><span id="val-co">—</span><small id="unit-co">mV</small></div>
-            <p class="chip" id="chip-co"><i class="fas fa-circle-minus"></i> Menunggu data</p>
-            <p class="metric-sub" id="meta-co">Belum ada data</p>
-        </article>
-    </section>
-
-    <!-- ═══ MONITORING (grafik) ═══ -->
-    <section class="view" id="v-mon">
-        <h2 class="sec-title">Grafik Real-Time</h2>
-
-        <article class="card">
-            <div class="ct"><i class="fas fa-temperature-half" style="color:#e4572e"></i><h2>Suhu Ruang (°C)</h2></div>
-            <div class="chart-box"><canvas id="chart-temp"></canvas><div class="chart-empty" id="empty-temp">Grafik muncul saat sesi berjalan</div></div>
-        </article>
-        <article class="card">
-            <div class="ct"><i class="fas fa-droplet" style="color:#19b5e8"></i><h2>Kelembapan (%RH)</h2></div>
-            <div class="chart-box"><canvas id="chart-rh"></canvas><div class="chart-empty" id="empty-rh">Grafik muncul saat sesi berjalan</div></div>
-        </article>
-        <article class="card">
-            <div class="ct"><i class="fas fa-smog" style="color:#a9b6d8"></i><h2>Gas CO</h2></div>
-            <div class="chart-box"><canvas id="chart-co"></canvas><div class="chart-empty" id="empty-co">Grafik muncul saat sesi berjalan</div></div>
-        </article>
-    </section>
+                <div class="cw" data-k="RH">
+                    <h3><i class="fas fa-droplet" style="color:#0083b0"></i> Kelembapan (%RH)</h3>
+                    <div class="chart-box"><canvas id="chart-rh"></canvas><div class="chart-empty" id="empty-rh">Grafik muncul saat sesi berjalan</div></div>
+                </div>
+            </section>
+            <section class="card cw" data-k="CO">
+                <div class="ct"><i class="fas fa-smog" style="color:#6b7a99"></i><h2>Performance Monitoring</h2><span class="sub">Gas CO</span></div>
+                <div class="chart-box"><canvas id="chart-co"></canvas><div class="chart-empty" id="empty-co">Grafik muncul saat sesi berjalan</div></div>
+            </section>
+        </div>
+    </div>
 
     <!-- ═══ PERANGKAT (sesi & jaringan) ═══ -->
-    <section class="view" id="v-dev">
-        <h2 class="sec-title">Perangkat &amp; Jaringan</h2>
-
+    <section id="v-dev">
         <article class="card">
             <div class="ct"><i class="fas fa-stopwatch" style="color:var(--pri)"></i><h2>Informasi Sesi</h2></div>
             <div class="info-grid">
@@ -119,76 +149,60 @@
     </section>
 </main>
 
-<!-- ── NAVIGASI: bottom bar (mobile) / sidebar (desktop) ── -->
-<nav class="bnav" aria-label="Navigasi utama">
-    <div class="brand">
-        <img src="unika.png" alt="">
-        <div><b>Smoking Room</b><span>Monitoring · Geoditech</span></div>
-    </div>
-    <a href="#dash" data-v="dash" class="on"><i class="fas fa-gauge-high"></i>Dashboard</a>
-    <a href="#mon" data-v="mon"><i class="fas fa-chart-line"></i>Monitoring</a>
-    <a href="riwayat.html"><i class="fas fa-clock-rotate-left"></i>Riwayat</a>
-    <a href="#dev" data-v="dev"><i class="fas fa-microchip"></i>Perangkat</a>
-    <div class="side-foot">Universitas Katolik Soegijapranata<br>Ruang Pengasapan Ikan Aktif</div>
-</nav>
-
 <script>
-/* Tampilan saja: tema grafik, navigasi antar-bagian tanpa muat ulang (koneksi MQTT tetap hidup),
-   cermin status ke app bar, cincin RH. Mobile = satu tab per layar; desktop = semua bagian dalam satu halaman. */
+/* Tampilan saja: tema grafik, tab tanpa muat ulang (koneksi MQTT tetap hidup), cermin status ke tile/notifikasi, filter tampilan, cincin RH. */
 (function(){
-  if (window.Chart){ Chart.defaults.color='#8f9cc0'; Chart.defaults.borderColor='rgba(255,255,255,.07)'; Chart.defaults.font.size=11; Chart.defaults.font.family="Poppins, system-ui, sans-serif"; }
+  var $=function(i){return document.getElementById(i)};
+  if(window.Chart){Chart.defaults.color='#7A8587';Chart.defaults.borderColor='#E6E9EA';Chart.defaults.font.size=11;Chart.defaults.font.family="Inter, Poppins, system-ui, sans-serif";}
 
-  var tabs=document.querySelectorAll('.bnav a[data-v]');
-  var desk=window.matchMedia('(min-width:1024px)');
-  var order=['dash','mon','dev'];
+  /* tab */
+  var tabs=document.querySelectorAll('.side a[data-v]'),VS=['dash','mon','dev'];
+  function cur(){var v=(location.hash||'#dash').slice(1);return VS.indexOf(v)<0?'dash':v}
+  function go(v){document.body.dataset.view=v;tabs.forEach(function(a){a.classList.toggle('on',a.dataset.v===v)});scrollTo(0,0);setTimeout(function(){dispatchEvent(new Event('resize'))},30)}
+  tabs.forEach(function(a){a.addEventListener('click',function(e){e.preventDefault();history.replaceState(null,'','#'+a.dataset.v);go(a.dataset.v)})});
+  addEventListener('hashchange',function(){go(cur())});go(cur());
 
-  function current(){ var v=(location.hash||'#dash').slice(1); return document.getElementById('v-'+v)?v:'dash'; }
-  function mark(v){ tabs.forEach(function(a){ a.classList.toggle('on', a.dataset.v===v); }); }
+  /* status header -> app bar (pill) */
+  var dot=$('net-mqtt-dot'),txt=$('net-mqtt-text');
+  function pill(){$('bar-dot').className='status-dot '+(dot.className.replace('status-dot','').trim()||'connecting');var t=txt.textContent;$('bar-text').textContent=t.length>22?t.slice(0,20)+'…':t}
 
-  function show(){
-    var v=current();
-    document.querySelectorAll('.view').forEach(function(s){ s.classList.toggle('on', s.id==='v-'+v); });
-    mark(v);
-    if(desk.matches){ if(location.hash){ document.getElementById('v-'+v).scrollIntoView({behavior:'smooth',block:'start'}); } }
-    else { window.scrollTo(0,0); }
-  }
-  addEventListener('hashchange',show);
-
-  /* desktop: klik menu yang sudah aktif tetap menggulir ke bagiannya */
-  tabs.forEach(function(a){ a.addEventListener('click',function(e){
-    if(!desk.matches) return;
-    e.preventDefault();
-    history.replaceState(null,'','#'+a.dataset.v);
-    show();
-  }); });
-
-  /* desktop: sorot menu sesuai bagian yang sedang terlihat */
-  var ticking=false;
-  addEventListener('scroll',function(){
-    if(!desk.matches||ticking) return; ticking=true;
-    requestAnimationFrame(function(){
-      ticking=false;
-      var v=order[0];
-      order.forEach(function(k){ if(document.getElementById('v-'+k).getBoundingClientRect().top<=140) v=k; });
-      if(innerHeight+scrollY>=document.documentElement.scrollHeight-4) v=order[order.length-1];
-      mark(v);
-    });
-  },{passive:true});
-
-  (desk.addEventListener?desk.addEventListener('change',show):desk.addListener(show));
-  show();
-
-  var dot=document.getElementById('net-mqtt-dot'), txt=document.getElementById('net-mqtt-text');
+  /* cermin status ke tile overview + notifikasi */
+  function chipSt(el){return el.querySelector('.fa-circle-check')?'ok':el.querySelector('.fa-fire-flame-simple')?'warn':el.querySelector('.fa-plug-circle-xmark')?'bad':'idle'}
+  function tile(id,st,text){var t=$(id);t.dataset.st=st;t.querySelector('.dot').className='dot '+st;t.querySelector('span').textContent=text}
+  function val(v,u){var a=$(v).textContent.trim();return a&&a!=='—'?a+' '+$(u).textContent.trim():'Menunggu data'}
   function sync(){
-    document.getElementById('bar-dot').className='status-dot '+(dot.className.replace('status-dot','').trim()||'connecting');
-    var t=txt.textContent; document.getElementById('bar-text').textContent=t.length>22?t.slice(0,20)+'…':t;
+    pill();
+    tile('t-temp',chipSt($('chip-temp')),val('val-temp','val-temp')==='Menunggu data'?'Menunggu data':$('val-temp').textContent.trim()+' °C');
+    tile('t-rh',chipSt($('chip-rh')),$('val-rh').textContent.trim()!=='—'?$('val-rh').textContent.trim()+' %RH':'Menunggu data');
+    tile('t-co',chipSt($('chip-co')),val('val-co','unit-co'));
+    var c=dot.className;tile('t-mqtt',/connected/.test(c)&&!/dis/.test(c)?'ok':/disconnected/.test(c)?'bad':'warn',txt.textContent.trim());
+    var b=$('session-banner').className;tile('t-sess',/active/.test(b)?'ok':/idle/.test(b)?'idle':'warn',$('sb-title').textContent.trim());
+    var L=$('ev-list'),n=0;L.textContent='';
+    document.querySelectorAll('.tile').forEach(function(t){if(t.dataset.st==='warn'||t.dataset.st==='bad'){n++;var r=document.createElement('div');r.className='ev';var d=document.createElement('i');d.className='dot '+t.dataset.st;var w=document.createElement('div'),bb=document.createElement('b'),s=document.createElement('small');bb.textContent=t.querySelector('b').textContent;s.textContent=t.querySelector('span').textContent;w.appendChild(bb);w.appendChild(s);r.appendChild(d);r.appendChild(w);L.appendChild(r)}});
+    if(!n){var e=document.createElement('p');e.className='hint';e.textContent='Semua parameter dalam kondisi normal.';L.appendChild(e)}
+    $('nbadge').hidden=!n;filt();
   }
-  var mo=new MutationObserver(sync); mo.observe(dot,{attributes:true}); mo.observe(txt,{childList:true,characterData:true,subtree:true}); sync();
+  function filt(){var c=$('f-cat').value,s=$('f-st').value,M={ok:'normal',warn:'warning',bad:'critical'};
+    document.querySelectorAll('[data-k]').forEach(function(e){var k=e.dataset.k,show=c==='all'||c===k;
+      if(e.classList.contains('tile')&&s!=='all'&&M[e.dataset.st]!==s)show=false;e.hidden=!show});
+    setTimeout(function(){dispatchEvent(new Event('resize'))},30)}
+  var raf=0;function q(){cancelAnimationFrame(raf);raf=requestAnimationFrame(sync)}
+  var O={childList:true,characterData:true,subtree:true,attributes:true},mo=new MutationObserver(q);
+  ['val-temp','val-rh','val-co','unit-co','chip-temp','chip-rh','chip-co','net-mqtt-dot','net-mqtt-text','session-banner','sb-title'].forEach(function(i){mo.observe($(i),O)});
+  sync();
 
-  var rh=document.getElementById('val-rh'), ring=document.getElementById('ring-rh');
-  new MutationObserver(function(){
-    var n=parseFloat(rh.textContent.replace(',','.')); ring.style.setProperty('--p', isFinite(n)?Math.max(0,Math.min(100,n)):0);
-  }).observe(rh,{childList:true,characterData:true,subtree:true});
+  /* header: filter, notifikasi, pengaturan */
+  $('f-cat').addEventListener('change',filt);$('f-st').addEventListener('change',filt);
+  function pop(a,b){$(a).hidden=!$(a).hidden;$(b).hidden=true}
+  $('btn-notif').addEventListener('click',function(){pop('pop-n','pop-s')});
+  $('btn-set').addEventListener('click',function(){pop('pop-s','pop-n')});
+  document.addEventListener('click',function(e){if(!e.target.closest('.pop,#btn-notif,#btn-set')){$('pop-n').hidden=true;$('pop-s').hidden=true}});
+  $('set-compact').addEventListener('change',function(){document.body.classList.toggle('compact',this.checked)});
+  $('set-reload').addEventListener('click',function(){location.reload()});
+
+  /* cincin RH */
+  var rh=$('val-rh'),ring=$('ring-rh');
+  new MutationObserver(function(){var n=parseFloat(rh.textContent.replace(',','.'));ring.style.setProperty('--p',isFinite(n)?Math.max(0,Math.min(100,n)):0)}).observe(rh,{childList:true,characterData:true,subtree:true});
 })();
 </script>
 <script src="config.js"></script>
