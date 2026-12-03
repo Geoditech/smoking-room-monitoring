@@ -274,7 +274,7 @@
     else if(pending)st.textContent='Menunggu konfirmasi perangkat...';
     else st.textContent='Mode '+s.mode+' · '+s.active;
     hint.textContent=!online||!known?'Kontrol aktif setelah perangkat online dan status diterima.'
-      :s.mode==='WEB'?'Mode WEB: ON/OFF dikendalikan dari dashboard; switch fisik diabaikan.'
+      :s.mode==='WEB'?'Mode WEB: ON/OFF dikendalikan dari dashboard.'
       :'Mode MANUAL: ON/OFF mengikuti switch fisik; tombol web dinonaktifkan. Pilih mode WEB untuk mengendalikan dari dashboard.';
   }
   api.subscribe(function(s){
