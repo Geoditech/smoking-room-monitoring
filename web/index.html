@@ -275,7 +275,7 @@
     else st.textContent='Mode '+s.mode+' · '+s.active;
     hint.textContent=!online||!known?'Kontrol aktif setelah perangkat online dan status diterima.'
       :s.mode==='WEB'?'Mode WEB: ON/OFF dikendalikan dari dashboard.'
-      :'Mode MANUAL: ON/OFF mengikuti switch fisik; tombol web dinonaktifkan. Pilih mode WEB untuk mengendalikan dari dashboard.';
+      :'Mode MANUAL: ON/OFF mengikuti switch fisik.';
   }
   api.subscribe(function(s){
     /* konfirmasi dari perangkat: mode/active yang diminta sudah tampil */
