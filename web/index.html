@@ -11,6 +11,23 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
     <link rel="stylesheet" href="style.css">
+    <!-- ==== BARU ==== gaya panel kontrol mode operasi (style.css tidak diubah) -->
+    <style>
+        body:not([data-view=dash]) #ctl-panel{display:none}
+        #ctl-panel{margin-bottom:14px}
+        #ctl-panel .ctl-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:10px 0;border-top:1px solid var(--line)}
+        #ctl-panel .ctl-row>b{font-size:13px;font-weight:600;min-width:96px}
+        #ctl-panel .seg{display:inline-flex;gap:8px;flex-wrap:wrap}
+        #ctl-panel .seg label{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);font-size:13px;font-weight:500;cursor:pointer}
+        #ctl-panel .seg label:has(input:checked){border-color:var(--pri);background:#EAF4FA}
+        #ctl-panel .seg label:has(input:disabled){opacity:.5;cursor:not-allowed}
+        #ctl-panel .seg input{accent-color:var(--pri)}
+        #ctl-panel .onoff button{min-width:88px;font-weight:600}
+        #ctl-panel .onoff button.sel-on{background:var(--ok);border-color:var(--ok);color:#fff}
+        #ctl-panel .onoff button.sel-off{background:var(--side);border-color:var(--side);color:#fff}
+        #ctl-panel .onoff button:disabled{opacity:.5;cursor:not-allowed}
+    </style>
+    <!-- ==== AKHIR BARU ==== -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
@@ -55,6 +72,27 @@
         <i class="fas fa-circle-info" id="sb-icon"></i>
         <div><h3 id="sb-title">Menghubungkan ke broker...</h3><p id="sb-text">Menunggu status dari perangkat</p></div>
     </div>
+
+    <!-- ==== BARU ==== Panel kontrol: mode operasi + tombol ON/OFF -->
+    <section class="card" id="ctl-panel" aria-label="Kontrol sesi">
+        <div class="ct"><i class="fas fa-sliders"></i><h2>Kontrol Sesi</h2><span class="sub" id="ctl-state">Menunggu perangkat...</span></div>
+        <div class="ctl-row">
+            <b id="ctl-mode-label">Mode operasi</b>
+            <div class="seg" role="radiogroup" aria-labelledby="ctl-mode-label">
+                <label><input type="radio" name="ctl-mode" id="ctl-mode-manual" value="MANUAL" disabled> MANUAL (switch fisik)</label>
+                <label><input type="radio" name="ctl-mode" id="ctl-mode-web" value="WEB" disabled> WEB (dashboard)</label>
+            </div>
+        </div>
+        <div class="ctl-row">
+            <b>Perintah</b>
+            <div class="seg onoff">
+                <button class="btn" type="button" id="ctl-btn-on" disabled><i class="fas fa-play"></i> ON</button>
+                <button class="btn" type="button" id="ctl-btn-off" disabled><i class="fas fa-stop"></i> OFF</button>
+            </div>
+        </div>
+        <p class="hint" id="ctl-hint">Tombol ON/OFF hanya aktif saat mode WEB.</p>
+    </section>
+    <!-- ==== AKHIR BARU ==== -->
 
     <div class="cols">
         <!-- kolom kiri: status overview + pembacaan terbaru -->
@@ -208,5 +246,51 @@
 <script src="config.js"></script>
 <script src="common.js"></script>
 <script src="script.js"></script>
+<!-- ==== BARU ==== logika panel kontrol (dimuat setelah script.js agar window.SMK.ctrl sudah ada) -->
+<script>
+(function(){
+  var $=function(i){return document.getElementById(i)};
+  var api=window.SMK&&window.SMK.ctrl;
+  var rM=$('ctl-mode-manual'),rW=$('ctl-mode-web'),bOn=$('ctl-btn-on'),bOff=$('ctl-btn-off'),st=$('ctl-state'),hint=$('ctl-hint');
+  if(!api){st.textContent='Kontrol tidak tersedia (dashboard belum dikonfigurasi)';return}
+  var pending=null,timer=0,snap=null;
+
+  function clearPending(){pending=null;clearTimeout(timer);if(snap)render(snap)}
+  function wait(kind){pending=kind;clearTimeout(timer);timer=setTimeout(clearPending,4000);render(snap)}  // batas tunggu 4 dtk
+
+  function render(s){
+    snap=s;
+    var online=s.brokerOk&&s.deviceOnline,known=s.mode!==null&&s.active!==null,ready=online&&known&&!pending;
+    /* tampilan HANYA mengikuti status dari perangkat */
+    rM.checked=(s.mode==='MANUAL');rW.checked=(s.mode==='WEB');
+    rM.disabled=rW.disabled=!ready;
+    var web=ready&&s.mode==='WEB';
+    bOn.disabled=bOff.disabled=!web;
+    bOn.className='btn'+(s.active==='ON'?' sel-on':'');
+    bOff.className='btn'+(s.active==='OFF'?' sel-off':'');
+    if(!s.brokerOk)st.textContent='Dashboard belum tersambung ke broker';
+    else if(!s.deviceOnline)st.textContent='Perangkat tidak terhubung';
+    else if(!known)st.textContent='Menunggu status dari perangkat...';
+    else if(pending)st.textContent='Menunggu konfirmasi perangkat...';
+    else st.textContent='Mode '+s.mode+' · '+s.active;
+    hint.textContent=!online||!known?'Kontrol aktif setelah perangkat online dan status diterima.'
+      :s.mode==='WEB'?'Mode WEB: ON/OFF dikendalikan dari dashboard.'
+      :'Mode MANUAL: ON/OFF mengikuti switch fisik.';
+  }
+  api.subscribe(function(s){
+    /* konfirmasi dari perangkat: mode/active yang diminta sudah tampil */
+    if(pending==='mode'&&s.mode===(rW.dataset.want||'')){clearPending();return}
+    if(pending==='state'&&s.active===(bOn.dataset.want||'')){clearPending();return}
+    render(s)
+  });
+  function pickMode(m){rW.dataset.want=m;if(api.setMode(m))wait('mode');else render(snap)}
+  function pickState(v){bOn.dataset.want=v;if(api.setActive(v==='ON'))wait('state');else render(snap)}
+  rM.addEventListener('change',function(){pickMode('MANUAL')});
+  rW.addEventListener('change',function(){pickMode('WEB')});
+  bOn.addEventListener('click',function(){pickState('ON')});
+  bOff.addEventListener('click',function(){pickState('OFF')});
+})();
+</script>
+<!-- ==== AKHIR BARU ==== -->
 </body>
 </html>

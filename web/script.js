@@ -148,6 +148,7 @@
     setText('net-queue', q);
     setText('net-last', S.lastTeleAt ? timeWib(S.lastTeleAt / 1000) + ' WIB' : '—');
     setText('net-reset', st && st.rst ? st.rst : '—');
+    if (window.SMK.ctrl) ctrlEmit();   // ==== BARU ==== panel kontrol ikut status broker/perangkat
   }
 
   // ── Kartu sensor ───────────────────────────────────────────────────
@@ -227,6 +228,37 @@
   const base = 'smokehouse/' + cfg.DEVICE_ID;
   const TOPIC_TELE = base + '/telemetry', TOPIC_STATUS = base + '/status';
 
+  // ==== BARU ==== Kontrol mode operasi (MANUAL / WEB) ===================
+  // Status mode & active datang dari perangkat (retained, teks biasa, bukan JSON).
+  // Panel kontrol di index.html hanya MENAMPILKAN status dari perangkat; perintah
+  // dikirim lewat window.SMK.ctrl dan tidak mengubah tampilan sebelum perangkat membalas.
+  const TOPIC_ST_MODE = base + '/status/mode',  TOPIC_ST_ACTIVE = base + '/status/active';
+  const TOPIC_CMD_MODE = base + '/cmd/mode',    TOPIC_CMD_STATE = base + '/cmd/state';
+  const ctrl = { mode: null, active: null, listeners: [] };
+
+  function ctrlSnapshot() {
+    const st = S.status;
+    return {
+      mode: ctrl.mode,                       // 'MANUAL' | 'WEB' | null (belum diterima)
+      active: ctrl.active,                   // 'ON' | 'OFF' | null
+      brokerOk: S.mqtt === 'connected',
+      deviceOnline: !!st && st.state !== 'OFFLINE'
+    };
+  }
+  function ctrlEmit() { const snap = ctrlSnapshot(); ctrl.listeners.forEach((fn) => { try { fn(snap); } catch (e) { console.error(e); } }); }
+  function ctrlPublish(topic, value) {
+    if (!client || !client.connected) return false;
+    client.publish(topic, value, { qos: 1, retain: false });   // tidak retained: perintah tidak "menempel" di broker
+    return true;
+  }
+  window.SMK.ctrl = {
+    snapshot: ctrlSnapshot,
+    subscribe: (fn) => { ctrl.listeners.push(fn); fn(ctrlSnapshot()); },
+    setMode:   (m)  => ctrlPublish(TOPIC_CMD_MODE,  m === 'WEB' ? 'WEB' : 'MANUAL'),
+    setActive: (on) => ctrlPublish(TOPIC_CMD_STATE, on ? 'ON' : 'OFF')
+  };
+  // ==== AKHIR BARU ====================================================
+
   const client = mqtt.connect(mq.URL, {
     username: mq.USERNAME, password: mq.PASSWORD,
     clientId: 'smkweb-' + Math.random().toString(16).slice(2, 10),
@@ -236,7 +268,7 @@
   client.on('connect', () => {
     S.mqtt = 'connected';
     setConn('connected');
-    client.subscribe([TOPIC_TELE, TOPIC_STATUS], { qos: 0 }, (err, granted) => {
+    client.subscribe([TOPIC_TELE, TOPIC_STATUS, TOPIC_ST_MODE, TOPIC_ST_ACTIVE], { qos: 0 }, (err, granted) => {
       if (err) { setConn('connected', 'Tersambung, subscribe gagal'); return; }
       if (granted && granted.some((g) => g.qos === 128)) setConn('connected', 'Tersambung, subscribe ditolak (cek ACL EMQX)');
     });
@@ -250,6 +282,14 @@
     if (/not authorized|bad user|code 4|code 5/i.test(msg)) { S.mqtt = 'disconnected'; setConn('disconnected', 'Autentikasi broker gagal (cek username/password)'); }
   });
   client.on('message', (topic, payload) => {
+    // ==== BARU ==== status mode/active berupa teks biasa, diproses sebelum JSON.parse
+    if (topic === TOPIC_ST_MODE || topic === TOPIC_ST_ACTIVE) {
+      const v = payload.toString().trim().toUpperCase();
+      if (topic === TOPIC_ST_MODE   && (v === 'MANUAL' || v === 'WEB')) { ctrl.mode = v;   ctrlEmit(); }
+      if (topic === TOPIC_ST_ACTIVE && (v === 'ON' || v === 'OFF'))      { ctrl.active = v; ctrlEmit(); }
+      return;
+    }
+    // ==== AKHIR BARU ====
     let d;
     try { d = JSON.parse(payload.toString()); } catch (e) { return; }
     if (!d || typeof d !== 'object') return;
