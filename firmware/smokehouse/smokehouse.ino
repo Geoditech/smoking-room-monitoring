@@ -7,7 +7,12 @@
             CO (MICS-5524 / ADC).
   Mengirim: MQTT tiap 3-5 detik (dashboard real-time) dan
             webhook Google Apps Script tiap 1 menit (catatan per sesi).
-  Kendali : SATU toggle switch.  ON = mulai sesi,  OFF = akhiri sesi.
+  Kendali : ON = mulai sesi,  OFF = akhiri sesi. Sumber perintah ditentukan
+            MODE OPERASI: MANUAL (toggle switch GPIO32) atau WEB (dashboard).
+
+  v1.3.0: ==== BARU ==== mode operasi MANUAL / WEB (bagian 7b). Perintah
+          lewat MQTT: .../cmd/mode (MANUAL|WEB) dan .../cmd/state (ON|OFF).
+          Status balik (retained): .../status/mode dan .../status/active.
 
   v1.2.0: kalibrasi CO ditulis di kode (CO_CAL_*), mode pangkat,
           keluaran dalam PPM. Log Serial menampilkan angka ppm.
@@ -20,6 +25,7 @@
     5. ANTRIAN WEBHOOK (RAM)     terbatas, tanpa SD/RTC (FR-013)
     6. SENSOR                    suhu, RH, CO + filter + kalibrasi
     7. TOGGLE SWITCH             debounce level (FR-008)
+    7b. MODE OPERASI             MANUAL / WEB, applyControl()  ==== BARU ====
     8. SESI                      mulai / berhenti / pencatatan per menit
     9. JARINGAN                  Wi-Fi, NTP, MQTT  (task di core 0)
    10. WEBHOOK                   kirim ke Apps Script (task di core 0)
@@ -75,7 +81,7 @@ struct QItem;
 // ======================================================================
 // 1. KONFIGURASI & KONSTANTA  (bukan rahasia — aman diubah di sini)
 // ======================================================================
-#define FW_VERSION "1.2.0"
+#define FW_VERSION "1.3.0"
 
 // ---- Pin (PRD HW-005, HW-006, HW-007, HW-010 + CR-001) ----
 static const int PIN_SPI_SCK     = 18;   // MAX31865
@@ -163,6 +169,10 @@ enum State : uint8_t {
   ST_SESSION_ACTIVE
 };
 
+// ==== BARU ==== Mode operasi. Ditaruh di sini (sebelum fungsi pertama) agar prototipe otomatis Arduino IDE mengenali tipenya.
+enum OperationMode : uint8_t { MODE_MANUAL, MODE_WEB };
+// ==== AKHIR BARU ====
+
 static const char* stateName(State s) {
   switch (s) {
     case ST_INITIALIZING:     return "INITIALIZING";
@@ -216,10 +226,22 @@ static volatile bool     g_wifiOk = false, g_mqttOk = false, g_timeOk = false;
 static volatile State    g_state = ST_INITIALIZING;
 static volatile uint32_t g_statusVer = 0;          // naik tiap status berubah -> dipublikasi
 static volatile bool     g_publishNow = false;     // minta publish telemetry segera
+
+// ==== BARU ==== Mode operasi: siapa yang berhak memberi perintah ON/OFF (enum OperationMode ada di atas).
+static volatile OperationMode g_mode = MODE_MANUAL;   // default boot: MANUAL (aman)
+static volatile bool     g_webWantOn  = false;        // perintah ON/OFF terakhir dari web (hanya di RAM, boot = OFF)
+static volatile bool     g_wantActive = false;        // hasil applyControl(): ON/OFF yang berlaku
+static volatile int8_t   g_cmdMode    = -1;           // perintah masuk (diisi callback MQTT): -1 kosong, 0 MANUAL, 1 WEB
+static volatile int8_t   g_cmdState   = -1;           // perintah masuk: -1 kosong, 0 OFF, 1 ON
+static volatile uint32_t g_ctrlVer    = 0;            // naik tiap mode/active berubah -> dipublikasikan
+// ==== AKHIR BARU ====
 static volatile uint32_t g_whRejected = 0;         // webhook ditolak permanen (mis. token salah)
 static uint32_t g_stateEnteredAt = 0;
 
 static char TOPIC_TELE[64], TOPIC_STATUS[64];
+// ==== BARU ====
+static char TOPIC_CMD_MODE[64], TOPIC_CMD_STATE[64], TOPIC_ST_MODE[64], TOPIC_ST_ACTIVE[64];
+// ==== AKHIR BARU ====
 
 // ======================================================================
 // 4. UTILITAS  (ditaruh sebelum bagian 3 agar bisa dipakai bersama)
@@ -370,6 +392,12 @@ static void cfgPrint() {
 static void buildTopics() {
   snprintf(TOPIC_TELE,   sizeof(TOPIC_TELE),   "smokehouse/%s/telemetry", cfg.deviceId);
   snprintf(TOPIC_STATUS, sizeof(TOPIC_STATUS), "smokehouse/%s/status",    cfg.deviceId);
+  // ==== BARU ==== topik kendali mode operasi
+  snprintf(TOPIC_CMD_MODE,  sizeof(TOPIC_CMD_MODE),  "smokehouse/%s/cmd/mode",      cfg.deviceId);
+  snprintf(TOPIC_CMD_STATE, sizeof(TOPIC_CMD_STATE), "smokehouse/%s/cmd/state",     cfg.deviceId);
+  snprintf(TOPIC_ST_MODE,   sizeof(TOPIC_ST_MODE),   "smokehouse/%s/status/mode",   cfg.deviceId);
+  snprintf(TOPIC_ST_ACTIVE, sizeof(TOPIC_ST_ACTIVE), "smokehouse/%s/status/active", cfg.deviceId);
+  // ==== AKHIR BARU ====
 }
 
 // ======================================================================
@@ -807,6 +835,54 @@ static void switchUpdate() {
 }
 
 // ======================================================================
+// 7b. MODE OPERASI  (==== BARU ====)
+// ======================================================================
+// MODE_MANUAL : ON/OFF mengikuti switch fisik GPIO32; perintah web DITOLAK.
+// MODE_WEB    : ON/OFF mengikuti perintah dashboard;  switch fisik DIABAIKAN.
+// Callback MQTT (core 0) hanya menyimpan perintah masuk. Semua keputusan
+// diambil di sini (core 1, dipanggil dari loop) agar tidak ada race condition.
+// Urutan: MODE dulu, baru STATE.
+static const char* modeName(OperationMode m) { return m == MODE_WEB ? "WEB" : "MANUAL"; }
+
+// Pengaman boot (switch sudah ON saat listrik menyala) hanya relevan di MANUAL.
+// Di WEB switch fisik diabaikan, jadi tidak boleh menahan perintah web.
+static bool bootHold() { return g_mode == MODE_MANUAL && s_bootSwitchOn; }
+
+static void applyControl() {
+  int8_t cm, cs;
+  LOCK(); cm = g_cmdMode; cs = g_cmdState; g_cmdMode = -1; g_cmdState = -1; UNLOCK();
+
+  // 1) perintah MODE
+  if (cm >= 0) {
+    OperationMode nm = (cm == 1) ? MODE_WEB : MODE_MANUAL;
+    if (nm != g_mode) {
+      g_mode = nm;
+      Serial.printf("MODE -> %s\n", modeName(nm));
+    }
+    g_ctrlVer++;                                   // selalu balas status (UI ikut sinkron)
+  }
+
+  // 2) perintah STATE
+  if (cs >= 0) {
+    if (g_mode == MODE_WEB) {
+      g_webWantOn = (cs == 1);
+      Serial.printf("Web -> %s\n", g_webWantOn ? "ON" : "OFF");
+    } else {
+      Serial.printf("Perintah web %s DITOLAK: mode MANUAL\n", cs == 1 ? "ON" : "OFF");
+    }
+    g_ctrlVer++;                                   // terima atau tolak, status dikirim ulang
+  }
+
+  // 3) hitung ON/OFF yang berlaku dari sumber aktif
+  bool want = (g_mode == MODE_WEB) ? g_webWantOn : s_swOn;
+  if (want != g_wantActive) {
+    g_wantActive = want;
+    g_ctrlVer++;
+    Serial.printf("ACTIVE -> %s (sumber: %s)\n", want ? "ON" : "OFF", modeName(g_mode));
+  }
+}
+
+// ======================================================================
 // 8. SESI
 // ======================================================================
 static uint32_t s_seq = 0;            // nomor baris data dalam sesi
@@ -949,6 +1025,41 @@ static void publishTelemetry() {
   if (n > 0) g_mqtt.publish(TOPIC_TELE, (const uint8_t*)buf, (unsigned int)n, false);
 }
 
+// ==== BARU ==== Status mode & active (retained) agar dashboard yang baru dibuka/refresh langsung sinkron.
+// Catatan: PubSubClient hanya bisa publish QoS 0; "retained" yang menjamin sinkronisasi.
+static void publishControl(bool force) {
+  static uint32_t lastPub = 0;
+  static uint32_t seenVer = 0xFFFFFFFF;
+  uint32_t now = millis();
+  if (!force && seenVer == g_ctrlVer && (now - lastPub) < STATUS_HEARTBEAT_MS) return;
+  seenVer = g_ctrlVer; lastPub = now;
+  const char* m = modeName(g_mode);
+  const char* a = g_wantActive ? "ON" : "OFF";
+  g_mqtt.publish(TOPIC_ST_MODE,   (const uint8_t*)m, (unsigned int)strlen(m), true);
+  g_mqtt.publish(TOPIC_ST_ACTIVE, (const uint8_t*)a, (unsigned int)strlen(a), true);
+}
+
+// Callback MQTT (jalan di mqttTask, core 0): hanya validasi + simpan, tanpa mengubah sesi.
+static void onMqttMessage(char* topic, uint8_t* payload, unsigned int len) {
+  char v[12];
+  unsigned int n = (len < sizeof(v) - 1) ? len : (unsigned int)(sizeof(v) - 1);
+  memcpy(v, payload, n); v[n] = 0;
+  for (unsigned int i = 0; i < n; i++) v[i] = (char)toupper((unsigned char)v[i]);
+  while (n > 0 && (v[n - 1] == ' ' || v[n - 1] == '\r' || v[n - 1] == '\n')) v[--n] = 0;
+  const char* p = v; while (*p == ' ') p++;
+
+  if (!strcmp(topic, TOPIC_CMD_MODE)) {
+    if      (!strcmp(p, "MANUAL")) { LOCK(); g_cmdMode = 0; UNLOCK(); }
+    else if (!strcmp(p, "WEB"))    { LOCK(); g_cmdMode = 1; UNLOCK(); }
+    else Serial.printf("cmd/mode tidak dikenal: \"%s\"\n", p);
+  } else if (!strcmp(topic, TOPIC_CMD_STATE)) {
+    if      (!strcmp(p, "ON"))  { LOCK(); g_cmdState = 1; UNLOCK(); }
+    else if (!strcmp(p, "OFF")) { LOCK(); g_cmdState = 0; UNLOCK(); }
+    else Serial.printf("cmd/state tidak dikenal: \"%s\"\n", p);
+  }
+}
+// ==== AKHIR BARU ====
+
 static void mqttMaintain() {
   static uint32_t lastTry = 0;
   static uint8_t  fails = 0;
@@ -976,7 +1087,10 @@ static void mqttMaintain() {
   if (ok) {
     fails = 0; g_mqttOk = true;
     Serial.println("MQTT: tersambung");
+    g_mqtt.subscribe(TOPIC_CMD_MODE, 1);     // ==== BARU ==== wajib diulang tiap sambung (clean session)
+    g_mqtt.subscribe(TOPIC_CMD_STATE, 1);    // ==== BARU ====
     publishStatus(true);
+    publishControl(true);                    // ==== BARU ==== mode + active langsung sinkron
   } else {
     if (fails < 250) fails++;
     Serial.printf("MQTT: gagal (rc=%d), coba lagi nanti\n", g_mqtt.state());
@@ -1000,6 +1114,7 @@ static void mqttTask(void*) {
         publishTelemetry();
       }
       publishStatus(false);
+      publishControl(false);   // ==== BARU ====
     }
     vTaskDelay(pdMS_TO_TICKS(20));
   }
@@ -1146,6 +1261,7 @@ static void cliExec(char* line) {
   else if (!strcmp(cmd, "show"))   { cfgPrint(); }
   else if (!strcmp(cmd, "status")) {
     Snapshot s; LOCK(); s = g_snap; UNLOCK();
+    Serial.printf("mode=%s active=%d\n", modeName(g_mode), g_wantActive);   // ==== BARU ====
     Serial.printf("state=%s wifi=%d mqtt=%d time=%d session=%d queue=%d dropped=%lu rejected=%lu\n",
                   stateName(g_state), g_wifiOk, g_mqttOk, g_timeOk, g_sessionActive,
                   queueDepth(), (unsigned long)g_qDropped, (unsigned long)g_whRejected);
@@ -1189,9 +1305,10 @@ static void cliPoll() {
 // 11. STATE MACHINE  &  setup() / loop()
 // ======================================================================
 //  INITIALIZING -> CONNECTING_WIFI -> SYNCING_TIME -> CONNECTING_MQTT -> IDLE
-//  IDLE --(switch HIGH)--> SESSION_ACTIVE --(switch LOW)--> IDLE
-//  Jika switch sudah HIGH saat boot: IDLE ditahan di WAIT_SWITCH_OFF sampai
-//  switch digeser LOW (mencegah sesi baru tak sengaja setelah listrik padam).
+//  IDLE --(ON berlaku)--> SESSION_ACTIVE --(OFF berlaku)--> IDLE
+//  ON/OFF berlaku = g_wantActive dari applyControl(): switch (MANUAL) atau web (WEB).
+//  Jika switch sudah HIGH saat boot (mode MANUAL): IDLE ditahan di WAIT_SWITCH_OFF
+//  sampai switch digeser LOW (mencegah sesi baru tak sengaja setelah listrik padam).
 static void runStateMachine() {
   switch (g_state) {
     case ST_INITIALIZING:
@@ -1210,22 +1327,22 @@ static void runStateMachine() {
     case ST_CONNECTING_MQTT:
       if (!g_wifiOk) setState(ST_CONNECTING_WIFI);
       else if (g_mqttOk || (millis() - g_stateEnteredAt) > MQTT_READY_WAIT_MS)
-        setState(s_bootSwitchOn ? ST_WAIT_SWITCH_OFF : ST_IDLE);
+        setState(bootHold() ? ST_WAIT_SWITCH_OFF : ST_IDLE);
       break;
 
     case ST_WAIT_SWITCH_OFF:
-      if (!s_bootSwitchOn) setState(ST_IDLE);
+      if (!bootHold()) setState(ST_IDLE);
       break;
 
     case ST_IDLE:
       if (!g_wifiOk)        { setState(ST_CONNECTING_WIFI); break; }
       if (!g_timeOk)        { setState(ST_SYNCING_TIME);    break; }
-      if (s_bootSwitchOn)   { setState(ST_WAIT_SWITCH_OFF); break; }
-      if (s_swOn) startSession();
+      if (bootHold())       { setState(ST_WAIT_SWITCH_OFF); break; }
+      if (g_wantActive) startSession();   // ==== BARU ==== (dulu: s_swOn)
       break;
 
     case ST_SESSION_ACTIVE:
-      if (!s_swOn) { stopSession(); break; }
+      if (!g_wantActive) { stopSession(); break; }   // ==== BARU ==== (dulu: !s_swOn)
       logTick();
       break;
   }
@@ -1251,6 +1368,7 @@ void setup() {
                   cfg.coMode, cfg.coA, cfg.coB, cfg.coR0, cfg.coRl, cfg.coA);
 
   switchInit();
+  g_wantActive = s_swOn;      // ==== BARU ==== boot MANUAL: baca switch fisik dulu untuk ON/OFF awal
   tempInit();
   rhInit();
   coInit();
@@ -1285,12 +1403,15 @@ void setup() {
   g_mqtt.setKeepAlive(30);
   g_mqtt.setSocketTimeout(8);
   g_mqtt.setBufferSize(512);
+  g_mqtt.setCallback(onMqttMessage);   // ==== BARU ====
 
   xTaskCreatePinnedToCore(mqttTask,    "mqtt",    8192,  NULL, 1, NULL, 0);
   xTaskCreatePinnedToCore(webhookTask, "webhook", 10240, NULL, 1, NULL, 0);
 
   Serial.println("Ketik 'help' untuk mengubah konfigurasi lewat Serial Monitor.");
   Serial.printf("Topik MQTT: %s | %s\n", TOPIC_TELE, TOPIC_STATUS);
+  Serial.printf("Topik kendali (BARU): %s | %s\n", TOPIC_CMD_MODE, TOPIC_CMD_STATE);   // ==== BARU ====
+  Serial.printf("Mode awal: %s, ON/OFF awal dari switch: %s\n", modeName(g_mode), g_wantActive ? "ON" : "OFF");
 }
 
 void loop() {
@@ -1299,6 +1420,7 @@ void loop() {
 
   cliPoll();
   switchUpdate();
+  applyControl();     // ==== BARU ==== mode + perintah masuk -> g_wantActive
 
   uint32_t now = millis();
   if ((now - lastSample) >= SAMPLE_INTERVAL_MS) { lastSample = now; sampleAll(); }
