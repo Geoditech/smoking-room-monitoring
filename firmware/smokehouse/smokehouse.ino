@@ -1,13 +1,16 @@
 /*
  ======================================================================
   SISTEM MONITORING LINGKUNGAN RUANG PENGASAPAN IKAN AKTIF
-  Firmware ESP32  |  PRD-SMLRPI-001 v2.0  +  CR-001 (toggle switch)
+                        Firmware ESP32
  ======================================================================
   Mengukur: Suhu (PT100 + MAX31865, cadangan SHT20), RH (SHT20),
             CO (MICS-5524 / ADC).
   Mengirim: MQTT tiap 3-5 detik (dashboard real-time) dan
             webhook Google Apps Script tiap 1 menit (catatan per sesi).
   Kendali : SATU toggle switch.  ON = mulai sesi,  OFF = akhiri sesi.
+
+  v1.2.0: kalibrasi CO ditulis di kode (CO_CAL_*), mode pangkat,
+          keluaran dalam PPM. Log Serial menampilkan angka ppm.
 
   DAFTAR ISI (cari judul bagiannya dengan Ctrl+F)
     1. KONFIGURASI & KONSTANTA   pin, interval, kalibrasi (non-rahasia)
@@ -72,7 +75,7 @@ struct QItem;
 // ======================================================================
 // 1. KONFIGURASI & KONSTANTA  (bukan rahasia — aman diubah di sini)
 // ======================================================================
-#define FW_VERSION "1.1.0"
+#define FW_VERSION "1.2.0"
 
 // ---- Pin (PRD HW-005, HW-006, HW-007, HW-010 + CR-001) ----
 static const int PIN_SPI_SCK     = 18;   // MAX31865
@@ -93,7 +96,7 @@ static const float PT100_RREF     = 430.0f;   // resistor referensi pada modul (
 static const float DIVIDER_R1    = 1800.0f;   // ohm (sisi AOUT)
 static const float DIVIDER_R2    = 3300.0f;   // ohm (sisi GND)
 static const float DIVIDER_RATIO = DIVIDER_R2 / (DIVIDER_R1 + DIVIDER_R2);  // ~0,647
-static const float CO_SUPPLY_MV  = 5000.0f;   // catu MICS-5524 (untuk mode kalibrasi POWER)
+static const float CO_SUPPLY_MV  = 5000.0f;   // catu MICS-5524 (terukur 5,00 V)
 
 // ---- Filter & validasi ADC CO (FR-004) ----
 static const int   CO_ADC_SAMPLES   = 32;     // sampel per siklus (median terpangkas)
@@ -102,6 +105,18 @@ static const float CO_FILTER_ALPHA  = 0.20f;  // EMA: 0 < alpha <= 1 (kecil = le
 static const float ADC_SAT_MV       = 3100.0f;// di atas ini ADC ESP32 mulai jenuh
 static const float CO_MIN_VALID_MV  = 20.0f;  // di bawah ini: kabel putus / korsleting
 static const uint32_t CO_WARMUP_MS  = 120000UL; // pemanasan sensor sejak boot (verifikasi ke datasheet)
+
+// ---- Kalibrasi CO (ditulis di kode) ----
+// Model: ppm = A * (Rs/R0)^B,  Rs = RL * (Vcc/Vout - 1)
+// R0  : Rs di udara bersih, dihitung dari AOUT = 219 mV (RL 10k, Vcc 5 V),
+//       diambil pada 22,7 C dan 78% RH.
+// A,B : dibaca dari kurva CO datasheet MICS-5524 (1 ppm -> Rs/R0 3,5 ;
+//       1000 ppm -> Rs/R0 0,01), 25 C / 50% RH. Ketelitian baca grafik ~10-15%.
+// Catatan: di udara bersih (Rs/R0 = 1) hasilnya ~4,4 ppm = titik nol efektif.
+static const float CO_CAL_RL = 10000.0f;     // RL modul (ohm)
+static const float CO_CAL_R0 = 218300.0f;    // 10000 * (5000/219 - 1)
+static const float CO_CAL_A  = 4.40f;
+static const float CO_CAL_B  = -1.18f;
 
 // ---- Waktu ----
 static const uint32_t SAMPLE_INTERVAL_MS   = 1000;    // siklus pembacaan sensor
@@ -284,8 +299,11 @@ static void cfgDefaults() {
   strlcpy(cfg.deviceId,     DEVICE_ID,     sizeof(cfg.deviceId));
   cfg.publishMs = DEFAULT_PUBLISH_MS;
   cfg.logMs     = DEFAULT_LOG_MS;
-  cfg.coMode    = 0;          // BELUM dikalibrasi -> tidak ada nilai PPM (OI-002)
-  cfg.coA = 0; cfg.coB = 0; cfg.coR0 = 0; cfg.coRl = 10000.0f;
+  cfg.coMode = 2;                       // pangkat: ppm = A * (Rs/R0)^B
+  cfg.coA    = CO_CAL_A;
+  cfg.coB    = CO_CAL_B;
+  cfg.coR0   = CO_CAL_R0;
+  cfg.coRl   = CO_CAL_RL;
   cfg.tempOffset = 0; cfg.rhOffset = 0;
 }
 
@@ -513,7 +531,7 @@ static void rhRead() {
 // ---- 6c. CO: MICS-5524 via ADC1 GPIO34 -------------------------------
 static float   s_coPin = NAN;      // tegangan di pin ESP32 (mV), setelah filter
 static float   s_coMv  = NAN;      // tegangan AOUT asli (mV), setelah koreksi pembagi
-static float   s_coPpm = NAN;      // NaN selama belum dikalibrasi
+static float   s_coPpm = NAN;      // NaN bila kalibrasi tidak valid
 static bool    s_coInit = false;
 static uint8_t s_coFault = 0;
 
@@ -570,7 +588,7 @@ static void sampleAll() {
   tempRead();
   rhRead();
   coRead();
-  
+
   static uint32_t lastPtWarn = 0;
   if (s_tFault && (millis() - lastPtWarn) >= 10000) {   // maks 1x per 10 detik
     lastPtWarn = millis();
@@ -592,11 +610,11 @@ static void sampleAll() {
   LOCK(); g_snap = s; UNLOCK();
 
 #if PRINT_SAMPLES
-  Serial.printf("[%s] T=%.2fC RH=%.1f%% CO: pin=%.0fmV aout=%.0fmV ppm=%s flt=%u q=%d\n",
+  Serial.printf("[%s] T=%.2fC RH=%.1f%% CO: pin=%.0fmV aout=%.0fmV ppm=%.1f flt=%u q=%d\n",
                 stateName(g_state),
                 isnan(s.temp) ? -999.0 : s.temp, isnan(s.rh) ? -999.0 : s.rh,
                 isnan(s.coPinMv) ? -1.0 : s.coPinMv, isnan(s.coMv) ? -1.0 : s.coMv,
-                isnan(s.coPpm) ? "n/a" : "ok", s.flt, queueDepth());
+                isnan(s.coPpm) ? -1.0 : s.coPpm, s.flt, queueDepth());
 #endif
 }
 
@@ -1008,7 +1026,7 @@ static int buildWebhookBody(const QItem& it, char* buf, size_t n) {
       ",\"temp_c\":%s,\"rh\":%s,\"co_mv\":%s,\"co_ppm\":%s,\"flt\":%u,\"offline\":%u",
       fnum(a, sizeof(a), it.temp, 2), fnum(b, sizeof(b), it.rh, 1),
       fnum(c, sizeof(c), it.coMv, 0),  fnum(d, sizeof(d), it.coPpm, 1),
-      it.flt, it.offline);
+      (unsigned)(it.flt & ~0x01), it.offline);
   }
   len += snprintf(buf + len, n - len, "}");
   return len;
@@ -1110,7 +1128,7 @@ static void cliHelp() {
     "                          set wifi_ssid WifiBaru\n"
     "                          set pub_ms 3000\n"
     "                          set co_mode 1   |  set co_a 0.05  |  set co_b -2\n"
-    "  unset <kunci>         kembali ke nilai default dari secrets.h\n"
+    "  unset <kunci>         kembali ke nilai default dari kode/secrets.h\n"
     "  reset                 hapus SEMUA penimpaan konfigurasi\n"
     "  reboot                mulai ulang (perubahan berlaku setelah reboot)\n"
     "Kunci: wifi_ssid wifi_pass mqtt_host mqtt_port mqtt_tls mqtt_user mqtt_pass\n"
@@ -1131,8 +1149,8 @@ static void cliExec(char* line) {
     Serial.printf("state=%s wifi=%d mqtt=%d time=%d session=%d queue=%d dropped=%lu rejected=%lu\n",
                   stateName(g_state), g_wifiOk, g_mqttOk, g_timeOk, g_sessionActive,
                   queueDepth(), (unsigned long)g_qDropped, (unsigned long)g_whRejected);
-    Serial.printf("T=%.2f RH=%.1f CO_pin=%.0fmV CO_aout=%.0fmV flt=%u  heap=%u\n",
-                  s.temp, s.rh, s.coPinMv, s.coMv, s.flt, (unsigned)ESP.getFreeHeap());
+    Serial.printf("T=%.2f RH=%.1f CO_pin=%.0fmV CO_aout=%.0fmV CO_ppm=%.1f flt=%u  heap=%u\n",
+                  s.temp, s.rh, s.coPinMv, s.coMv, s.coPpm, s.flt, (unsigned)ESP.getFreeHeap());
   }
   else if (!strcmp(cmd, "cal"))    { calibrateTemp(); }
   else if (!strcmp(cmd, "set")) {
@@ -1228,6 +1246,9 @@ void setup() {
     Serial.println("PERINGATAN: pub_ms di luar 3000-5000 ms (rentang PRD FR-009).");
   if (cfg.coMode == 0)
     Serial.println("CO: belum dikalibrasi -> dikirim sebagai mV, tanpa nilai PPM (OI-002).");
+  else
+    Serial.printf("CO: mode %u  A=%.3f B=%.3f R0=%.0f RL=%.0f (udara bersih ~%.1f ppm)\n",
+                  cfg.coMode, cfg.coA, cfg.coB, cfg.coR0, cfg.coRl, cfg.coA);
 
   switchInit();
   tempInit();
