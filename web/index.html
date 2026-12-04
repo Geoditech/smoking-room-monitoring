@@ -11,7 +11,6 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
     <link rel="stylesheet" href="style.css">
-    <!-- ==== BARU ==== gaya panel kontrol mode operasi (style.css tidak diubah) -->
     <style>
         body:not([data-view=dash]) #ctl-panel{display:none}
         #ctl-panel{margin-bottom:14px}
@@ -27,7 +26,6 @@
         #ctl-panel .onoff button.sel-off{background:var(--side);border-color:var(--side);color:#fff}
         #ctl-panel .onoff button:disabled{opacity:.5;cursor:not-allowed}
     </style>
-    <!-- ==== AKHIR BARU ==== -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
@@ -73,7 +71,6 @@
         <div><h3 id="sb-title">Menghubungkan ke broker...</h3><p id="sb-text">Menunggu status dari perangkat</p></div>
     </div>
 
-    <!-- ==== BARU ==== Panel kontrol: mode operasi + tombol ON/OFF -->
     <section class="card" id="ctl-panel" aria-label="Kontrol sesi">
         <div class="ct"><i class="fas fa-sliders"></i><h2>Kontrol Sesi</h2><span class="sub" id="ctl-state">Menunggu perangkat...</span></div>
         <div class="ctl-row">
@@ -92,10 +89,8 @@
         </div>
         <p class="hint" id="ctl-hint">Tombol ON/OFF hanya aktif saat mode WEB.</p>
     </section>
-    <!-- ==== AKHIR BARU ==== -->
 
     <div class="cols">
-        <!-- kolom kiri: status overview + pembacaan terbaru -->
         <div class="col col-l">
             <section class="card">
                 <div class="ct"><i class="fas fa-table-cells-large"></i><h2>Monitoring Status Overview</h2></div>
@@ -246,7 +241,6 @@
 <script src="config.js"></script>
 <script src="common.js"></script>
 <script src="script.js"></script>
-<!-- ==== BARU ==== logika panel kontrol (dimuat setelah script.js agar window.SMK.ctrl sudah ada) -->
 <script>
 (function(){
   var $=function(i){return document.getElementById(i)};
@@ -291,6 +285,5 @@
   bOff.addEventListener('click',function(){pickState('OFF')});
 })();
 </script>
-<!-- ==== AKHIR BARU ==== -->
 </body>
 </html>
